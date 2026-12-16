@@ -22,5 +22,6 @@
     "ISO C17",
     "static ISA gate"
   ],
-  "language": "eng"
+  "language": "eng",
+  "version": "1.0.0"
 }

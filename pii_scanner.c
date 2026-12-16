@@ -1,3 +1,9 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 /*
  * br-pii-nodiv-c17 — Reference Artifact for ZND-24
  * Deterministic Zero-LLM, Zero-Malloc, Division-Free Brazilian PII Detection under LGPD
