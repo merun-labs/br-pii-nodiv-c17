@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this artifact or methodology, please cite it as below."
+title: "br-pii-nodiv-c17: Deterministic Zero-LLM, Zero-Malloc, Division-Free Brazilian PII Scanner (ZND-24)"
+version: "1.0.0"
+date-released: "2026-12-16"
+license: MIT
+repository-code: "https://github.com/merun-labs/br-pii-nodiv-c17"
+authors:
+  - family-names: "Morbeck"
+    given-names: "R."
+    affiliation: "Merun Labs, Brasília, DF, Brazil"
+    orcid: "https://orcid.org/0009-0009-8291-4263"
+keywords:
+  - PII detection
+  - LGPD
+  - division-free arithmetic
+  - CPF
+  - CNPJ
+  - CNJ mod 97
+  - zero-malloc
+  - ISO C17
+  - static ISA gate
