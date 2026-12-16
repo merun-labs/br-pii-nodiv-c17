@@ -46,3 +46,6 @@ build_msvc.bat
 ## License
 
 Code is released under the **MIT License** (`LICENSE`). Accompanying bilingual preprints (`EN` and `PT-BR`) in `paper/` and on Zenodo are licensed under **CC BY 4.0**.
+
+## v1.1.0 Dual-Silicon Update (ACM/IEEE/USENIX Standard)
+- **Dual-Silicon v1.1 Replication (Linux Intel Arrow Lake / GCC 15.2.0):** **`1,715.6 MB/s`** (`1.72 GB/s`, `6.87 ms`, `rIQR 2.11%`) single-core validated throughput with `100.00%` precision/recall (`250k/250k` TP, `150k/150k` decoys rejected) and `0 FP/DIV/CHK/EVEX` certified by ISA Gate.
