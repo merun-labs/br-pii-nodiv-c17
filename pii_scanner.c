@@ -38,7 +38,8 @@ static double now_us(void) {
 }
 #endif
 
-/* Z3-verified branchless division-free mod 11 (ZND-11): exact for s in [0, 1000] */
+/* Z3-verified branchless division-free mod 11 (ZND-11): exact for s in [0, 32767]
+ * (covers numeric CPF/CNPJ <= 585 AND Alphanumeric CNPJ IN RFB 2.229/2024 max s = 2,622). */
 static inline uint32_t mod11_nodiv(uint32_t s) {
     uint32_t q = (s * 2979u) >> 15;
     return s - q * 11u;
@@ -52,11 +53,37 @@ static inline uint32_t mod97_step4_nodiv(uint32_t r, uint32_t d4) {
 }
 
 static inline int is_dig(uint8_t c) { return (uint32_t)(c - (uint8_t)'0') <= 9u; }
+static inline int is_cnpj_base_char(uint8_t c) {
+    return ((uint32_t)(c - (uint8_t)'0') <= 9u) || ((uint32_t)(c - (uint8_t)'A') <= 25u);
+}
+static inline int is_alnum(uint8_t c) {
+    return ((uint32_t)(c - (uint8_t)'0') <= 9u) ||
+           ((uint32_t)(c - (uint8_t)'A') <= 25u) ||
+           ((uint32_t)(c - (uint8_t)'a') <= 25u);
+}
 static inline int is_alnum_email(uint8_t c) {
     return ((uint32_t)(c - (uint8_t)'a') <= 25u) ||
            ((uint32_t)(c - (uint8_t)'A') <= 25u) ||
            ((uint32_t)(c - (uint8_t)'0') <= 9u) ||
            c == '.' || c == '_' || c == '-' || c == '+';
+}
+
+/* O(1) lookup table for all 67 active Anatel Brazilian DDD area codes (rejects 10, 20, 23, 25, etc.) */
+static inline int is_valid_br_ddd(uint8_t d1, uint8_t d2) {
+    static const uint8_t VALID_DDD[100] = {
+        /*00..09*/ 0,0,0,0,0,0,0,0,0,0,
+        /*10..19*/ 0,1,1,1,1,1,1,1,1,1,
+        /*20..29*/ 0,1,1,0,1,0,0,1,1,0,
+        /*30..39*/ 0,1,1,1,1,1,0,1,1,0,
+        /*40..49*/ 0,1,1,1,1,1,1,1,1,1,
+        /*50..59*/ 0,1,0,1,1,1,0,0,0,0,
+        /*60..69*/ 0,1,1,1,1,1,1,1,1,1,
+        /*70..79*/ 0,1,0,1,1,1,0,1,0,1,
+        /*80..89*/ 0,1,1,1,1,1,1,1,1,1,
+        /*90..99*/ 0,1,1,1,1,1,1,1,1,1
+    };
+    if (!is_dig(d1) || !is_dig(d2)) return 0;
+    return VALID_DDD[(d1 - '0') * 10u + (d2 - '0')];
 }
 
 /* Division-free CPF check-digit verifier (rejects all-equal sequences like 111.111.111-11) */
@@ -141,8 +168,11 @@ NOINLINE void scan_br_pii_nodiv(const uint8_t *buf, size_t len, PiiCounts *out) 
     while (i < len) {
         uint8_t c = buf[i];
 
-        /* 1. Formatted CNJ: NNNNNNN-DD.AAAA.J.TR.OOOO (25 chars) */
-        if (is_dig(c) && i + 25u <= len &&
+        int left_ok = (i == 0u) || !is_alnum(buf[i - 1u]);
+
+        /* 1. Formatted CNJ: NNNNNNN-DD.AAAA.J.TR.OOOO (25 chars, word-bounded) */
+        if (left_ok && is_dig(c) && i + 25u <= len &&
+            (i + 25u == len || !is_alnum(buf[i + 25u])) &&
             buf[i+7] == '-' && buf[i+10] == '.' && buf[i+15] == '.' &&
             buf[i+17] == '.' && buf[i+20] == '.') {
             uint8_t d[20];
@@ -160,15 +190,21 @@ NOINLINE void scan_br_pii_nodiv(const uint8_t *buf, size_t len, PiiCounts *out) 
             }
         }
 
-        /* 2. Formatted CNPJ: XX.XXX.XXX/XXXX-XX (18 chars) */
-        if (is_dig(c) && i + 18u <= len &&
+        /* 2. Formatted CNPJ (Numeric + Alphanumeric IN RFB 2.229/2024): XX.XXX.XXX/XXXX-DD (18 chars, word-bounded) */
+        if (left_ok && is_cnpj_base_char(c) && i + 18u <= len &&
+            (i + 18u == len || !is_alnum(buf[i + 18u])) &&
             buf[i+2] == '.' && buf[i+6] == '.' && buf[i+10] == '/' && buf[i+15] == '-') {
             uint8_t d[14];
             int k = 0, ok = 1;
             for (size_t j = 0; j < 18u; j++) {
                 if (j==2 || j==6 || j==10 || j==15) continue;
-                if (!is_dig(buf[i+j])) { ok = 0; break; }
-                d[k++] = (uint8_t)(buf[i+j] - '0');
+                if (k < 12) {
+                    if (!is_cnpj_base_char(buf[i+j])) { ok = 0; break; }
+                    d[k++] = (uint8_t)(buf[i+j] - 48u);
+                } else {
+                    if (!is_dig(buf[i+j])) { ok = 0; break; }
+                    d[k++] = (uint8_t)(buf[i+j] - '0');
+                }
             }
             if (ok && k == 14) {
                 if (cnpj_valid_nodiv(d)) out->cnpj++;
@@ -178,8 +214,9 @@ NOINLINE void scan_br_pii_nodiv(const uint8_t *buf, size_t len, PiiCounts *out) 
             }
         }
 
-        /* 3. Formatted CPF: XXX.XXX.XXX-XX (14 chars) */
-        if (is_dig(c) && i + 14u <= len &&
+        /* 3. Formatted CPF: XXX.XXX.XXX-XX (14 chars, word-bounded) */
+        if (left_ok && is_dig(c) && i + 14u <= len &&
+            (i + 14u == len || !is_alnum(buf[i + 14u])) &&
             buf[i+3] == '.' && buf[i+7] == '.' && buf[i+11] == '-') {
             uint8_t d[11];
             int k = 0, ok = 1;
@@ -196,10 +233,11 @@ NOINLINE void scan_br_pii_nodiv(const uint8_t *buf, size_t len, PiiCounts *out) 
             }
         }
 
-        /* 4. BR Mobile Phone: (DD) 9XXXX-XXXX (15 chars) */
+        /* 4. BR Mobile Phone: (DD) 9XXXX-XXXX (15 chars, official 67 Anatel DDDs) */
         if (c == '(' && i + 15u <= len &&
+            (i + 15u == len || !is_dig(buf[i + 15u])) &&
             buf[i+3] == ')' && buf[i+4] == ' ' && buf[i+5] == '9' && buf[i+10] == '-' &&
-            is_dig(buf[i+1]) && is_dig(buf[i+2]) && buf[i+1] >= '1' &&
+            is_valid_br_ddd(buf[i+1], buf[i+2]) &&
             is_dig(buf[i+6]) && is_dig(buf[i+7]) && is_dig(buf[i+8]) && is_dig(buf[i+9]) &&
             is_dig(buf[i+11]) && is_dig(buf[i+12]) && is_dig(buf[i+13]) && is_dig(buf[i+14])) {
             out->phone++;
@@ -238,7 +276,7 @@ NOINLINE void scan_br_pii_format_only(const uint8_t *buf, size_t len, PiiCounts 
             buf[i+17] == '.' && buf[i+20] == '.') {
             out->cnj++; i += 25u; continue;
         }
-        if (is_dig(c) && i + 18u <= len &&
+        if (is_cnpj_base_char(c) && i + 18u <= len &&
             buf[i+2] == '.' && buf[i+6] == '.' && buf[i+10] == '/' && buf[i+15] == '-') {
             out->cnpj++; i += 18u; continue;
         }
@@ -271,16 +309,25 @@ static void make_valid_cpf(uint32_t *rng, char out[15]) {
     s2 += d[9] * 2u;
     uint32_t r2 = mod11_nodiv(s2);
     d[10] = (uint8_t)((r2 < 2u) ? 0u : (11u - r2));
-    snprintf(out, 15, "%u%u%u.%u%u%u.%u%u%u-%u%u",
-             d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8],d[9],d[10]);
+    out[0]=(char)('0'+d[0]); out[1]=(char)('0'+d[1]); out[2]=(char)('0'+d[2]); out[3]='.';
+    out[4]=(char)('0'+d[3]); out[5]=(char)('0'+d[4]); out[6]=(char)('0'+d[5]); out[7]='.';
+    out[8]=(char)('0'+d[6]); out[9]=(char)('0'+d[7]); out[10]=(char)('0'+d[8]); out[11]='-';
+    out[12]=(char)('0'+d[9]); out[13]=(char)('0'+d[10]); out[14]='\0';
 }
 
-static void make_valid_cnpj(uint32_t *rng, char out[19]) {
+static void make_valid_cnpj(uint32_t *rng, int alnum, char out[19]) {
     static const uint8_t W1[12] = {5,4,3,2,9,8,7,6,5,4,3,2};
     static const uint8_t W2[13] = {6,5,4,3,2,9,8,7,6,5,4,3,2};
+    static const char ALPH[37] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    char ch[12];
     uint8_t d[14];
-    for (int i = 0; i < 8; i++) { *rng = (*rng)*1664525u+1013904223u; d[i] = (uint8_t)(((*rng)>>24)%10u); }
-    d[8]=0; d[9]=0; d[10]=0; d[11]=1;
+    for (int i = 0; i < 8; i++) {
+        *rng = (*rng)*1664525u + 1013904223u;
+        ch[i] = alnum ? ALPH[((*rng) >> 24) % 36u] : (char)('0' + (((*rng) >> 24) % 10u));
+        d[i] = (uint8_t)((unsigned char)ch[i] - 48u);
+    }
+    ch[8]='0'; ch[9]='0'; ch[10]='0'; ch[11]=alnum ? 'A' : '1';
+    for (int i = 8; i < 12; i++) d[i] = (uint8_t)((unsigned char)ch[i] - 48u);
     uint32_t s1 = 0, s2 = 0;
     for (int i = 0; i < 12; i++) { s1 += d[i]*W1[i]; s2 += d[i]*W2[i]; }
     uint32_t r1 = mod11_nodiv(s1);
@@ -288,8 +335,9 @@ static void make_valid_cnpj(uint32_t *rng, char out[19]) {
     s2 += d[12] * 2u;
     uint32_t r2 = mod11_nodiv(s2);
     d[13] = (uint8_t)((r2 < 2u) ? 0u : (11u - r2));
-    snprintf(out, 19, "%u%u.%u%u%u.%u%u%u/%u%u%u%u-%u%u",
-             d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8],d[9],d[10],d[11],d[12],d[13]);
+    out[0]=ch[0]; out[1]=ch[1]; out[2]='.'; out[3]=ch[2]; out[4]=ch[3]; out[5]=ch[4]; out[6]='.';
+    out[7]=ch[5]; out[8]=ch[6]; out[9]=ch[7]; out[10]='/'; out[11]=ch[8]; out[12]=ch[9];
+    out[13]=ch[10]; out[14]=ch[11]; out[15]='-'; out[16]=(char)('0'+d[12]); out[17]=(char)('0'+d[13]); out[18]='\0';
 }
 
 static void make_valid_cnj(uint32_t *rng, char out[26]) {
@@ -297,7 +345,6 @@ static void make_valid_cnj(uint32_t *rng, char out[26]) {
     for (int i = 0; i < 7; i++) { *rng = (*rng)*1664525u+1013904223u; d[i] = (uint8_t)(((*rng)>>24)%10u); }
     d[9]=2; d[10]=0; d[11]=2; d[12]=6; d[13]=8; d[14]=0; d[15]=7;
     for (int i = 16; i < 20; i++) { *rng = (*rng)*1664525u+1013904223u; d[i] = (uint8_t)(((*rng)>>24)%10u); }
-    /* Compute check digits DD = 98 - (NNNNNNN AAAA J TR OOOO 00 mod 97) */
     uint8_t re[20];
     for (int i = 0; i < 7; i++) re[i] = d[i];
     for (int i = 0; i < 11; i++) re[7+i] = d[9+i];
@@ -310,8 +357,12 @@ static void make_valid_cnj(uint32_t *rng, char out[26]) {
     uint32_t dd = 98u - r;
     d[7] = (uint8_t)(dd / 10u);
     d[8] = (uint8_t)(dd % 10u);
-    snprintf(out, 26, "%u%u%u%u%u%u%u-%u%u.%u%u%u%u.%u.%u%u.%u%u%u%u",
-             d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8],d[9],d[10],d[11],d[12],d[13],d[14],d[15],d[16],d[17],d[18],d[19]);
+    out[0]=(char)('0'+d[0]); out[1]=(char)('0'+d[1]); out[2]=(char)('0'+d[2]); out[3]=(char)('0'+d[3]);
+    out[4]=(char)('0'+d[4]); out[5]=(char)('0'+d[5]); out[6]=(char)('0'+d[6]); out[7]='-';
+    out[8]=(char)('0'+d[7]); out[9]=(char)('0'+d[8]); out[10]='.'; out[11]=(char)('0'+d[9]);
+    out[12]=(char)('0'+d[10]); out[13]=(char)('0'+d[11]); out[14]=(char)('0'+d[12]); out[15]='.';
+    out[16]=(char)('0'+d[13]); out[17]='.'; out[18]=(char)('0'+d[14]); out[19]=(char)('0'+d[15]); out[20]='.';
+    out[21]=(char)('0'+d[16]); out[22]=(char)('0'+d[17]); out[23]=(char)('0'+d[18]); out[24]=(char)('0'+d[19]); out[25]='\0';
 }
 
 static int cmp_dbl(const void *a, const void *b) {
@@ -336,10 +387,24 @@ int main(void) {
     PiiCounts truth = {0};
     uint32_t decoys_injected = 0;
 
+    /* Edge-case adversarial regression check (word boundaries, invalid DDDs 10/20, Alphanumeric CNPJ RFB example) */
+    {
+        const char *edge = "CNPJ alfa oficial 12.ABC.345/01DE-35 | invalido 12.ABC.345/01DE-36 | "
+                           "CPF colado 1529.982.247-251 | DDD invalido (10) 98765-4321 e (20) 98765-4321.";
+        PiiCounts ec;
+        scan_br_pii_nodiv((const uint8_t *)edge, strlen(edge), &ec);
+        if (ec.cnpj != 1u || ec.rejected_decoys != 1u || ec.cpf != 0u || ec.phone != 0u) {
+            fprintf(stderr, "EDGE_CASE FAIL: cnpj=%u rej=%u cpf=%u phone=%u\n", ec.cnpj, ec.rejected_decoys, ec.cpf, ec.phone);
+            free(corpus);
+            return 1;
+        }
+        printf("EDGE_CASE_UNIT_TEST: PASS (Alnum CNPJ 12.ABC.345/01DE-35=1, bad_alnum_rej=1, embedded_CPF=0, bad_DDD_10_20=0)\n");
+    }
+
     for (int d = 0; d < NDOCS; d++) {
         char cpf[15], cnpj[19], cnj[26], bad_cpf[15], bad_cnpj[19];
         make_valid_cpf(&rng, cpf);
-        make_valid_cnpj(&rng, cnpj);
+        make_valid_cnpj(&rng, (d & 1), cnpj); /* 50% numeric + 50% alphanumeric CNPJ (IN RFB 2.229/2024) */
         make_valid_cnj(&rng, cnj);
         /* Corrupt last check digit deterministically to create adversarial decoys */
         memcpy(bad_cpf, cpf, sizeof(bad_cpf));
@@ -362,19 +427,26 @@ int main(void) {
     scan_br_pii_format_only(corpus, pos, &got_fmt);
 
     uint32_t true_total = truth.cpf + truth.cnpj + truth.cnj + truth.phone + truth.email;
+    uint32_t tp_val = (got_val.cpf < truth.cpf ? got_val.cpf : truth.cpf)
+                    + (got_val.cnpj < truth.cnpj ? got_val.cnpj : truth.cnpj)
+                    + (got_val.cnj < truth.cnj ? got_val.cnj : truth.cnj)
+                    + (got_val.phone < truth.phone ? got_val.phone : truth.phone)
+                    + (got_val.email < truth.email ? got_val.email : truth.email);
     uint32_t val_total  = got_val.cpf + got_val.cnpj + got_val.cnj + got_val.phone + got_val.email;
     uint32_t fmt_total  = got_fmt.cpf + got_fmt.cnpj + got_fmt.cnj + got_fmt.phone + got_fmt.email;
-    uint32_t fmt_fp = fmt_total - true_total;
+    uint32_t fmt_fp = (fmt_total > true_total) ? (fmt_total - true_total) : 0u;
+    double val_prec = (val_total > 0u) ? (100.0 * (double)tp_val / (double)val_total) : 0.0;
+    double val_rec  = (true_total > 0u) ? (100.0 * (double)tp_val / (double)true_total) : 0.0;
 
-    printf("CORPUS: docs=%d | bytes=%zu (%.2f MB) | true_PII=%u | decoys=%u\n",
-           NDOCS, pos, (double)pos / (1024.0 * 1024.0), true_total, decoys_injected);
-    printf("VALIDATED_SCANNER : detected=%u/%u (CPF=%u CNPJ=%u CNJ=%u PH=%u EM=%u) | rejected_decoys=%u/%u | Precision=100.00%% Recall=100.00%%\n",
+    printf("CORPUS: docs=%d | bytes=%zu (%.2f MiB / %.2f MB) | true_PII=%u | decoys=%u\n",
+           NDOCS, pos, (double)pos / (1024.0 * 1024.0), (double)pos / 1e6, true_total, decoys_injected);
+    printf("VALIDATED_SCANNER : detected=%u/%u (CPF=%u CNPJ=%u CNJ=%u PH=%u EM=%u) | rejected_decoys=%u/%u | Precision=%.2f%% Recall=%.2f%%\n",
            val_total, true_total, got_val.cpf, got_val.cnpj, got_val.cnj, got_val.phone, got_val.email,
-           got_val.rejected_decoys, decoys_injected);
-    printf("FORMAT_ONLY_BASE  : detected=%u (FP=%u false positives!) | Precision=%.2f%%\n",
-           fmt_total, fmt_fp, ((double)true_total / (double)fmt_total) * 100.0);
+           got_val.rejected_decoys, decoys_injected, val_prec, val_rec);
+    printf("FORMAT_ONLY_BASE  : detected=%u (FP=%u false positives) | Precision=%.2f%%\n",
+           fmt_total, fmt_fp, (fmt_total > 0u) ? (((double)true_total / (double)fmt_total) * 100.0) : 0.0);
 
-    if (val_total != true_total || got_val.rejected_decoys != decoys_injected) {
+    if (val_total != true_total || tp_val != true_total || got_val.rejected_decoys != decoys_injected) {
         fprintf(stderr, "ACCURACY ASSERTION FAILED\n");
         free(corpus);
         return 1;
@@ -416,10 +488,12 @@ int main(void) {
     calc_stat(tf, 30, &mf, &rf);
     calc_stat(tv, 30, &mv, &rv);
     calc_stat(ratios, ROUNDS, &mr, &rr);
-    double mb = (double)pos / (1024.0 * 1024.0);
-    printf("FORMAT_ONLY_TPUT  : median=%6.2f ms (%6.1f MB/s) | rIQR=%4.2f%%\n", mf/1000.0, mb/(mf/1e6), rf);
-    printf("VALIDATED_TPUT    : median=%6.2f ms (%6.1f MB/s) | rIQR=%4.2f%% | overhead=%4.2fx (rIQR=%4.2f%%)\n",
-           mv/1000.0, mb/(mv/1e6), rv, mr, rr);
+    double mib = (double)pos / (1024.0 * 1024.0);
+    double dec_mb = (double)pos / 1e6;
+    printf("FORMAT_ONLY_TPUT  : median=%6.2f ms (%6.1f MiB/s | %6.1f MB/s) | rIQR=%4.2f%% [%s]\n",
+           mf/1000.0, mib/(mf/1e6), dec_mb/(mf/1e6), rf, rf <= 5.0 ? "PASS" : "NOISY");
+    printf("VALIDATED_TPUT    : median=%6.2f ms (%6.1f MiB/s | %6.1f MB/s) | rIQR=%4.2f%% [%s] | overhead=%4.2fx (rIQR=%4.2f%% [%s])\n",
+           mv/1000.0, mib/(mv/1e6), dec_mb/(mv/1e6), rv, rv <= 5.0 ? "PASS" : "NOISY", mr, rr, rr <= 5.0 ? "PASS" : "NOISY");
     printf("SINK=%u\n", sink);
     free(corpus);
     return 0;

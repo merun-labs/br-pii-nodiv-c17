@@ -1,0 +1,7 @@
+EDGE_CASE_UNIT_TEST: PASS (Alnum CNPJ 12.ABC.345/01DE-35=1, bad_alnum_rej=1, embedded_CPF=0, bad_DDD_10_20=0)
+CORPUS: docs=50000 | bytes=12350000 (11.78 MiB / 12.35 MB) | true_PII=250000 | decoys=150000
+VALIDATED_SCANNER : detected=250000/250000 (CPF=50000 CNPJ=50000 CNJ=50000 PH=50000 EM=50000) | rejected_decoys=150000/150000 | Precision=100.00% Recall=100.00%
+FORMAT_ONLY_BASE  : detected=400000 (FP=150000 false positives) | Precision=62.50%
+FORMAT_ONLY_TPUT  : median=  3.80 ms (3098.7 MiB/s | 3249.2 MB/s) | rIQR=0.79% [PASS]
+VALIDATED_TPUT    : median= 10.85 ms (1085.7 MiB/s | 1138.4 MB/s) | rIQR=1.31% [PASS] | overhead=2.85x (rIQR=1.13% [PASS])
+SINK=166560
